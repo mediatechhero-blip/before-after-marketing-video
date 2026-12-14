@@ -6071,6 +6071,21 @@ Sample-Accurate Offline AAC Soundtrack: Uses OfflineAudioContext (48 kHz stereo)
 
 MP4-Prioritized Fallback & CSS Fix: Prioritizes video/mp4 codecs first if a browser falls back to MediaRecorder, and fixes the universal box-sizing rule (* { box-sizing: border-box; }) from your pasted snippet while keeping the 2026 PIN lock gate and WhatsApp access link ([https://wa.me/designbangos](https://wa.me/designbangos)) intact.
 
+password doesnot work
+
+The default PIN password is 2026, and the updated before-after-video-studio-4k-mp4.html fixes the lock-screen issue so it unlocks reliably across browsers and local file:// folders:
+
+HTML icon
+before-after-video-studio-4k-mp4
+ HTML 
+Safe Storage Handling (file:// & Safari Fix): Wrapped sessionStorage calls inside try / catch blocks so opening the HTML file directly from your Mac without a local web server no longer throws a SecurityError inside unlockStudio() before hiding the lock screen.
+
+Direct PIN Input Box + Keypad: Added a Type 4-digit PIN field and Unlock button right above the keypad so you can either type/paste 2026 or tap the on-screen digits.
+
+Full Keyboard, Numpad & Bengali Digit Support: Accepts standard number keys (0–9), Numpad keys (Numpad0–9), and Bengali numerals (২০২৬) automatically.
+
+Customizing Your PIN: Open the file in any text editor and change const APP_PIN = "2026"; near the top of the <script> section to any 4-digit code you prefer.
+
 
 
 
@@ -6079,7 +6094,7 @@ MP4-Prioritized Fallback & CSS Fix: Prioritizes video/mp4 codecs first if a brow
 
 Gemini is AI and can make mistakes.
 
-Configuring high-resolution video and audio encoders
+Diagnosing local file security blocking storage access
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7022,6 +7037,19 @@ Configuring high-resolution video and audio encoders
     </div>
     <div class="pin-error-msg" id="pinError"></div>
 
+    <div style="display:flex; gap:8px; margin-bottom:12px;">
+      <input
+        type="password"
+        id="pinDirectInput"
+        inputmode="numeric"
+        maxlength="4"
+        placeholder="Type 4-digit PIN"
+        autocomplete="off"
+        style="flex:1; height:38px; text-align:center; letter-spacing:0.25em; font-weight:700; font-size:15px;"
+      />
+      <button type="button" class="btn btn-primary" id="pinDirectSubmitBtn" style="height:38px; padding:0 14px;">Unlock</button>
+    </div>
+
     <div class="pin-keypad">
       <button type="button" class="pin-key" data-digit="1">1</button>
       <button type="button" class="pin-key" data-digit="2">2</button>
@@ -7371,48 +7399,110 @@ Configuring high-resolution video and audio encoders
     });
   }
 
+  const pinDirectInput = document.getElementById("pinDirectInput");
+  const pinDirectSubmitBtn = document.getElementById("pinDirectSubmitBtn");
+
+  function safeGetSession(key) {
+    try { return window.sessionStorage ? window.sessionStorage.getItem(key) : null; } catch (_) { return null; }
+  }
+  function safeSetSession(key, val) {
+    try { if (window.sessionStorage) window.sessionStorage.setItem(key, val); } catch (_) {}
+  }
+  function safeRemoveSession(key) {
+    try { if (window.sessionStorage) window.sessionStorage.removeItem(key); } catch (_) {}
+  }
+
+  function normalizeDigitChar(ch) {
+    if (!ch) return "";
+    if (ch >= "0" && ch <= "9") return ch;
+    const bn = "০১২৩৪৫৬৭৮৯";
+    const idx = bn.indexOf(ch);
+    return idx >= 0 ? String(idx) : "";
+  }
+
+  function syncDirectInputFromPin() {
+    if (pinDirectInput && pinDirectInput.value !== enteredPin) {
+      pinDirectInput.value = enteredPin;
+    }
+  }
+
   function unlockStudio() {
-    sessionStorage.setItem(PIN_SESSION_KEY, "1");
+    safeSetSession(PIN_SESSION_KEY, "1");
     document.body.classList.remove("studio-locked");
     pinGate.classList.add("hidden");
+    pinGate.style.display = "none";
     pinError.textContent = "";
     enteredPin = "";
+    syncDirectInputFromPin();
     renderPinDots(false);
   }
 
   function lockStudio() {
     stopPlayback();
     stopMusicPreview();
-    sessionStorage.removeItem(PIN_SESSION_KEY);
+    safeRemoveSession(PIN_SESSION_KEY);
     enteredPin = "";
+    syncDirectInputFromPin();
     renderPinDots(false);
     pinError.textContent = "";
     document.body.classList.add("studio-locked");
+    pinGate.style.display = "flex";
     pinGate.classList.remove("hidden");
   }
 
-  function handlePinDigit(digit) {
+  function verifyCurrentPin() {
+    if (enteredPin === APP_PIN) {
+      setTimeout(unlockStudio, 80);
+    } else {
+      renderPinDots(true);
+      pinError.textContent = "Incorrect PIN. Tap WhatsApp below to request access.";
+      pinCard.classList.remove("shake");
+      void pinCard.offsetWidth;
+      pinCard.classList.add("shake");
+      setTimeout(() => {
+        enteredPin = "";
+        syncDirectInputFromPin();
+        renderPinDots(false);
+      }, 420);
+    }
+  }
+
+  function handlePinDigit(rawDigit) {
     if (!document.body.classList.contains("studio-locked")) return;
-    if (enteredPin.length >= 4) return;
+    const digit = normalizeDigitChar(rawDigit);
+    if (!digit) return;
+    if (enteredPin.length >= APP_PIN.length) return;
     enteredPin += digit;
+    syncDirectInputFromPin();
     pinError.textContent = "";
     renderPinDots(false);
 
-    if (enteredPin.length === 4) {
-      if (enteredPin === APP_PIN) {
-        setTimeout(unlockStudio, 110);
-      } else {
-        renderPinDots(true);
-        pinError.textContent = "Incorrect PIN. Tap WhatsApp below to request access.";
-        pinCard.classList.remove("shake");
-        void pinCard.offsetWidth;
-        pinCard.classList.add("shake");
-        setTimeout(() => {
-          enteredPin = "";
-          renderPinDots(false);
-        }, 420);
-      }
+    if (enteredPin.length === APP_PIN.length) {
+      verifyCurrentPin();
     }
+  }
+
+  if (pinDirectInput) {
+    pinDirectInput.addEventListener("input", () => {
+      const cleaned = Array.from(pinDirectInput.value).map(normalizeDigitChar).join("").slice(0, APP_PIN.length);
+      enteredPin = cleaned;
+      pinDirectInput.value = cleaned;
+      pinError.textContent = "";
+      renderPinDots(false);
+      if (enteredPin.length === APP_PIN.length) {
+        verifyCurrentPin();
+      }
+    });
+    pinDirectInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        verifyCurrentPin();
+      }
+    });
+  }
+
+  if (pinDirectSubmitBtn) {
+    pinDirectSubmitBtn.addEventListener("click", verifyCurrentPin);
   }
 
   document.querySelectorAll(".pin-key[data-digit]").forEach(btn => {
@@ -7421,37 +7511,52 @@ Configuring high-resolution video and audio encoders
 
   document.getElementById("pinClearBtn").addEventListener("click", () => {
     enteredPin = "";
+    syncDirectInputFromPin();
     pinError.textContent = "";
     renderPinDots(false);
   });
 
   document.getElementById("pinBackBtn").addEventListener("click", () => {
     enteredPin = enteredPin.slice(0, -1);
+    syncDirectInputFromPin();
     pinError.textContent = "";
     renderPinDots(false);
   });
 
   document.addEventListener("keydown", (e) => {
     if (!document.body.classList.contains("studio-locked")) return;
-    if (e.key >= "0" && e.key <= "9") {
+    if (document.activeElement === pinDirectInput) return;
+
+    let digit = normalizeDigitChar(e.key);
+    if (!digit && e.code) {
+      if (e.code.startsWith("Digit")) digit = e.code.slice(5);
+      else if (e.code.startsWith("Numpad") && e.code.length === 7) digit = e.code.slice(6);
+    }
+
+    if (digit && digit >= "0" && digit <= "9") {
       e.preventDefault();
-      handlePinDigit(e.key);
+      handlePinDigit(digit);
     } else if (e.key === "Backspace") {
       e.preventDefault();
       enteredPin = enteredPin.slice(0, -1);
+      syncDirectInputFromPin();
       pinError.textContent = "";
       renderPinDots(false);
     } else if (e.key === "Escape") {
       e.preventDefault();
       enteredPin = "";
+      syncDirectInputFromPin();
       pinError.textContent = "";
       renderPinDots(false);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      verifyCurrentPin();
     }
   });
 
   document.getElementById("lockStudioBtn").addEventListener("click", lockStudio);
 
-  if (sessionStorage.getItem(PIN_SESSION_KEY) === "1") {
+  if (safeGetSession(PIN_SESSION_KEY) === "1") {
     unlockStudio();
   }
 
