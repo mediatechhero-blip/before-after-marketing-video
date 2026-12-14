@@ -869,7 +869,7 @@
 
   .export-modal {
     width: 100%;
-    max-width: 440px;
+    max-width: 450px;
     background: var(--bg-panel);
     border: 1px solid var(--border);
     border-radius: 16px;
@@ -1067,10 +1067,10 @@
         <div class="field">
           <label for="resolutionSelect">Export Resolution</label>
           <select id="resolutionSelect">
-            <option value="2160" selected>4K Ultra HD — 2160p (3840&times;2160)</option>
-            <option value="1440">2K Quad HD — 1440p (2560&times;1440)</option>
-            <option value="1080">1080p Full HD (1920&times;1080)</option>
-            <option value="720">720p Standard HD (1280&times;720)</option>
+            <option value="2160" selected>4K Ultra HD — 2160p</option>
+            <option value="1440">2K Quad HD — 1440p</option>
+            <option value="1080">1080p Full HD</option>
+            <option value="720">720p Standard HD</option>
           </select>
         </div>
 
@@ -1249,7 +1249,7 @@
     <div style="font-size:12px;font-weight:600;color:var(--emerald);" id="exportPercentText">0%</div>
 
     <div class="export-actions">
-      <a class="btn btn-emerald hidden" id="directDownloadLink" download="before-after-4k-reel.mp4">
+      <a class="btn btn-emerald hidden" id="directDownloadLink" download="before-after-4k-reel.webm">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
         Download 4K Video Now
       </a>
@@ -1469,19 +1469,34 @@
   /* =========================================================================
      DIMENSIONS & HELPERS
      ========================================================================= */
-  function getTargetDimensions(isPreview = false) {
-    const base = isPreview ? 720 : Number(state.resolution);
+  function makeEven(n) {
+    const r = Math.round(n);
+    return r % 2 === 0 ? r : r + 1;
+  }
+
+  function getTargetDimensions(isPreview = false, resOverride = null) {
+    const base = isPreview ? 720 : Number(resOverride || state.resolution);
+    let w, h;
     switch (state.aspect) {
       case "9:16":
-        return { width: base, height: Math.round(base * 16 / 9) };
+        w = base;
+        h = Math.round(base * 16 / 9);
+        break;
       case "4:5":
-        return { width: base, height: Math.round(base * 5 / 4) };
+        w = base;
+        h = Math.round(base * 5 / 4);
+        break;
       case "1:1":
-        return { width: base, height: base };
+        w = base;
+        h = base;
+        break;
       case "16:9":
       default:
-        return { width: Math.round(base * 16 / 9), height: base };
+        w = Math.round(base * 16 / 9);
+        h = base;
+        break;
     }
+    return { width: makeEven(w), height: makeEven(h) };
   }
 
   function getResolutionTag(res) {
@@ -2658,7 +2673,7 @@
   }, 80);
 
   /* =========================================================================
-     4K ULTRA HD VIDEO + AUDIO EXPORT (HIGH-PROFILE CODECS & RAF SYNC)
+     4K ULTRA HD VIDEO + AUDIO EXPORT (ZERO-DROP VIEWPORT COMPOSITOR + FALLBACK)
      ========================================================================= */
   const exportOverlay = document.getElementById("exportOverlay");
   const exportModalTitle = document.getElementById("exportModalTitle");
@@ -2670,33 +2685,38 @@
   const cancelExportBtn = document.getElementById("cancelExportBtn");
   const closeExportModalBtn = document.getElementById("closeExportModalBtn");
 
-  function getSupportedVideoMime(hasAudio) {
+  function getCodecCandidates(hasAudio, preferWebmFor4K = true) {
     if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== "function") {
-      return "";
+      return [""];
     }
-    const candidates = hasAudio
+    // VP9/VP8 in Chromium/Edge/Firefox supports arbitrary 4K portrait & landscape dimensions
+    // without macOS VideoToolbox H.264 2304px vertical height limits; Safari uses MP4.
+    const webmList = hasAudio
       ? [
-          "video/mp4;codecs=avc1.640033,mp4a.40.2",
-          "video/mp4;codecs=hvc1,mp4a.40.2",
-          "video/mp4",
           "video/webm;codecs=vp9,opus",
           "video/webm;codecs=vp8,opus",
           "video/webm"
         ]
       : [
-          "video/mp4;codecs=avc1.640033",
-          "video/mp4;codecs=hvc1",
-          "video/mp4",
           "video/webm;codecs=vp9",
           "video/webm;codecs=vp8",
           "video/webm"
         ];
-    for (const mime of candidates) {
-      if (MediaRecorder.isTypeSupported(mime)) {
-        return mime;
-      }
-    }
-    return "";
+    const mp4List = hasAudio
+      ? [
+          "video/mp4;codecs=avc1.640033,mp4a.40.2",
+          "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+          "video/mp4"
+        ]
+      : [
+          "video/mp4;codecs=avc1.640033",
+          "video/mp4;codecs=avc1.42E01E",
+          "video/mp4"
+        ];
+
+    const ordered = preferWebmFor4K ? [...webmList, ...mp4List] : [...mp4List, ...webmList];
+    const supported = ordered.filter(m => MediaRecorder.isTypeSupported(m));
+    return supported.length > 0 ? supported : [""];
   }
 
   closeExportModalBtn.addEventListener("click", () => {
@@ -2706,6 +2726,201 @@
   cancelExportBtn.addEventListener("click", () => {
     state.exportAborted = true;
   });
+
+  async function runExportAttempt(resValue, bitrateValue, codecIndex) {
+    let { width, height } = getTargetDimensions(false, resValue);
+
+    // If browser only supports MP4 (Safari) and vertical height exceeds 2160, scale proportionally
+    const supportsWebm = window.MediaRecorder && MediaRecorder.isTypeSupported("video/webm");
+    if (!supportsWebm && height > 2160) {
+      const ratio = 2160 / height;
+      width = makeEven(width * ratio);
+      height = 2160;
+    }
+
+    const resTag = getResolutionTag(resValue);
+    const mbps = Math.round(bitrateValue / 1000000);
+
+    // Keep export canvas inside viewport at 2x2px with opacity 0.01 so Chromium NEVER culls frames
+    const exportCanvas = document.createElement("canvas");
+    exportCanvas.width = width;
+    exportCanvas.height = height;
+    exportCanvas.style.position = "fixed";
+    exportCanvas.style.left = "0px";
+    exportCanvas.style.top = "0px";
+    exportCanvas.style.width = "2px";
+    exportCanvas.style.height = "2px";
+    exportCanvas.style.opacity = "0.01";
+    exportCanvas.style.pointerEvents = "none";
+    exportCanvas.style.zIndex = "-1";
+    document.body.appendChild(exportCanvas);
+
+    const exportCtx = exportCanvas.getContext("2d", { alpha: false });
+    exportCtx.imageSmoothingEnabled = true;
+    exportCtx.imageSmoothingQuality = "high";
+
+    const totalDuration = getTotalDuration();
+    const fps = 30;
+
+    // Render initial frame before starting capture
+    renderFrameToContext(exportCtx, width, height, 0);
+
+    const canvasStream = typeof exportCanvas.captureStream === "function"
+      ? exportCanvas.captureStream(fps)
+      : exportCanvas.mozCaptureStream(fps);
+
+    const videoTrack = canvasStream.getVideoTracks()[0];
+    if (videoTrack && typeof videoTrack.requestFrame === "function") {
+      videoTrack.requestFrame();
+    }
+
+    const audioStream = await startMusicPreview(true, totalDuration);
+    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+    const hasAudio = audioTracks.length > 0;
+
+    const combinedStream = new MediaStream();
+    if (videoTrack) combinedStream.addTrack(videoTrack);
+    audioTracks.forEach(t => combinedStream.addTrack(t));
+
+    const candidates = getCodecCandidates(hasAudio, true);
+    const mimeType = candidates[Math.min(codecIndex, candidates.length - 1)] || "";
+
+    let recorder;
+    try {
+      recorder = mimeType
+        ? new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrateValue })
+        : new MediaRecorder(combinedStream, { videoBitsPerSecond: bitrateValue });
+    } catch (_) {
+      recorder = mimeType
+        ? new MediaRecorder(combinedStream, { mimeType })
+        : new MediaRecorder(combinedStream);
+    }
+
+    const chunks = [];
+    let totalCapturedBytes = 0;
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        chunks.push(e.data);
+        totalCapturedBytes += e.data.size;
+      }
+    };
+
+    return new Promise((resolve) => {
+      let finished = false;
+      let rafExportId = null;
+
+      const cleanup = () => {
+        if (rafExportId) cancelAnimationFrame(rafExportId);
+        stopMusicPreview();
+        exportCanvas.remove();
+      };
+
+      recorder.onerror = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve({ ok: false, reason: "encoder_error", candidatesCount: candidates.length });
+      };
+
+      recorder.onstop = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+
+        if (state.exportAborted) {
+          resolve({ ok: false, reason: "aborted", candidatesCount: candidates.length });
+          return;
+        }
+
+        if (chunks.length === 0 || totalCapturedBytes === 0) {
+          resolve({ ok: false, reason: "empty_chunks", candidatesCount: candidates.length });
+          return;
+        }
+
+        const finalMime = recorder.mimeType || mimeType || "video/webm";
+        const isMp4 = finalMime.toLowerCase().includes("mp4");
+        const ext = isMp4 ? "mp4" : "webm";
+        const blob = new Blob(chunks, { type: finalMime });
+        resolve({
+          ok: true,
+          blob,
+          ext,
+          width,
+          height,
+          resTag,
+          mbps
+        });
+      };
+
+      const labelExt = (mimeType || "").includes("mp4") ? "MP4" : "WebM";
+      exportStatusText.textContent = `Rendering ${width}×${height} (${resTag}) @ ${mbps} Mbps (${labelExt})...`;
+      recorder.start(150);
+
+      const startWall = performance.now();
+      let chimeTriggeredScene = -1;
+      let lastRenderedFrameIndex = -1;
+      let watchdogChecked = false;
+
+      function stepExport(now) {
+        if (state.exportAborted) {
+          if (recorder.state !== "inactive") {
+            try { recorder.stop(); } catch (_) {}
+          }
+          return;
+        }
+
+        const elapsedSec = (now - startWall) / 1000;
+        const pct = Math.min(100, Math.round((elapsedSec / totalDuration) * 100));
+        const liveMb = (totalCapturedBytes / (1024 * 1024)).toFixed(2);
+        exportProgressFill.style.width = pct + "%";
+        exportPercentText.textContent = `${pct}% (${liveMb} MB captured)`;
+
+        // Watchdog at 1.4s: if codec produced 0 bytes, abort early and retry next fallback codec/res
+        if (!watchdogChecked && elapsedSec > 1.4) {
+          watchdogChecked = true;
+          if (totalCapturedBytes === 0 && recorder.state === "recording") {
+            try { recorder.stop(); } catch (_) {}
+            return;
+          }
+        }
+
+        const scIdx = Math.floor(elapsedSec / state.sceneDuration);
+        const localNorm = (elapsedSec - scIdx * state.sceneDuration) / state.sceneDuration;
+        if (localNorm >= 0.35 && chimeTriggeredScene !== scIdx && scIdx < state.scenes.length) {
+          chimeTriggeredScene = scIdx;
+          triggerRevealChime(activeAudioCtx, activeMasterGain);
+        }
+
+        if (elapsedSec >= totalDuration) {
+          renderFrameToContext(exportCtx, width, height, totalDuration);
+          if (videoTrack && typeof videoTrack.requestFrame === "function") {
+            videoTrack.requestFrame();
+          }
+          setTimeout(() => {
+            if (recorder.state === "recording") {
+              try { recorder.requestData(); } catch (_) {}
+              recorder.stop();
+            }
+          }, 220);
+          return;
+        }
+
+        const frameIndex = Math.floor(elapsedSec * fps);
+        if (frameIndex !== lastRenderedFrameIndex) {
+          lastRenderedFrameIndex = frameIndex;
+          renderFrameToContext(exportCtx, width, height, elapsedSec);
+          if (videoTrack && typeof videoTrack.requestFrame === "function") {
+            videoTrack.requestFrame();
+          }
+        }
+
+        rafExportId = requestAnimationFrame(stepExport);
+      }
+
+      rafExportId = requestAnimationFrame(stepExport);
+    });
+  }
 
   document.getElementById("exportVideoBtn").addEventListener("click", async () => {
     if (state.isExporting) return;
@@ -2725,11 +2940,8 @@
     state.isExporting = true;
     state.exportAborted = false;
 
-    const { width, height } = getTargetDimensions(false);
-    const resTag = getResolutionTag(state.resolution);
-    const mbps = Math.round(state.bitrate / 1000000);
-
-    exportModalTitle.textContent = `Rendering ${resTag} Video Reel`;
+    const initialTag = getResolutionTag(state.resolution);
+    exportModalTitle.textContent = `Rendering ${initialTag} Video Reel`;
     exportProgressWrap.classList.remove("hidden");
     exportPercentText.classList.remove("hidden");
     directDownloadLink.classList.add("hidden");
@@ -2739,182 +2951,73 @@
     exportPercentText.textContent = "0%";
     exportOverlay.classList.add("active");
 
-    const exportCanvas = document.createElement("canvas");
-    exportCanvas.width = width;
-    exportCanvas.height = height;
-    exportCanvas.style.position = "fixed";
-    exportCanvas.style.left = "-99999px";
-    exportCanvas.style.top = "0";
-    exportCanvas.style.pointerEvents = "none";
-    document.body.appendChild(exportCanvas);
+    // Attempt 1: User's chosen resolution & bitrate with primary codec
+    let result = await runExportAttempt(state.resolution, state.bitrate, 0);
 
-    const exportCtx = exportCanvas.getContext("2d", { alpha: false });
-    exportCtx.imageSmoothingEnabled = true;
-    exportCtx.imageSmoothingQuality = "high";
-
-    const totalDuration = getTotalDuration();
-    const fps = 30;
-
-    renderFrameToContext(exportCtx, width, height, 0);
-
-    const canvasStream = exportCanvas.captureStream(fps);
-    const videoTrack = canvasStream.getVideoTracks()[0];
-    if (videoTrack && typeof videoTrack.requestFrame === "function") {
-      videoTrack.requestFrame();
+    // Attempt 2: Fallback codec at same resolution if needed
+    if (!result.ok && result.reason !== "aborted" && result.candidatesCount > 1) {
+      exportStatusText.textContent = "Switching to high-compatibility encoder...";
+      result = await runExportAttempt(state.resolution, Math.min(state.bitrate, 24000000), 1);
     }
 
-    const audioStream = await startMusicPreview(true, totalDuration);
-    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
-    const hasAudio = audioTracks.length > 0;
+    // Attempt 3: Safe 1080p Full HD fallback if GPU capped 4K hardware encoding
+    if (!result.ok && result.reason !== "aborted" && state.resolution > 1080) {
+      exportStatusText.textContent = "Optimizing encoder for 1080p Full HD...";
+      result = await runExportAttempt(1080, 16000000, 0);
+    }
 
-    const combinedStream = new MediaStream();
-    if (videoTrack) combinedStream.addTrack(videoTrack);
-    audioTracks.forEach(t => combinedStream.addTrack(t));
+    state.isExporting = false;
 
-    const mimeType = getSupportedVideoMime(hasAudio);
-    const videoBitsPerSecond = state.bitrate;
+    if (state.exportAborted) {
+      exportOverlay.classList.remove("active");
+      return;
+    }
 
-    let recorder;
+    if (!result.ok) {
+      exportModalTitle.textContent = "Export Interrupted";
+      exportStatusText.textContent = "Could not encode video on this device. Try 1080p Full HD resolution.";
+      cancelExportBtn.classList.add("hidden");
+      closeExportModalBtn.classList.remove("hidden");
+      return;
+    }
+
+    const blobUrl = URL.createObjectURL(result.blob);
+    state.lastExportBlobUrl = blobUrl;
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    const tagSlug = result.width >= 2160 && result.height >= 2160
+      ? "4K"
+      : (result.width >= 3840 || result.height >= 3840)
+        ? "4K"
+        : (result.width >= 2560 || result.height >= 2560)
+          ? "2K"
+          : `${Math.min(result.width, result.height)}p`;
+
+    const filename = `before-after-${tagSlug}-${result.width}x${result.height}-${stamp}.${result.ext}`;
+    const sizeMb = (result.blob.size / (1024 * 1024)).toFixed(2);
+
+    directDownloadLink.href = blobUrl;
+    directDownloadLink.download = filename;
+    directDownloadLink.textContent = `Download ${tagSlug} Video (${sizeMb} MB)`;
+    directDownloadLink.classList.remove("hidden");
+
+    exportProgressWrap.classList.add("hidden");
+    exportPercentText.classList.add("hidden");
+    cancelExportBtn.classList.add("hidden");
+    closeExportModalBtn.classList.remove("hidden");
+
+    exportModalTitle.textContent = `${result.resTag} Video Ready!`;
+    exportStatusText.textContent = `${filename} • ${result.width}×${result.height} @ ${result.mbps} Mbps (${result.ext.toUpperCase()}).`;
+
     try {
-      recorder = mimeType
-        ? new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond })
-        : new MediaRecorder(combinedStream, { videoBitsPerSecond });
-    } catch (err) {
-      try {
-        recorder = mimeType
-          ? new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 20000000 })
-          : new MediaRecorder(combinedStream);
-      } catch (err2) {
-        recorder = new MediaRecorder(combinedStream);
-      }
-    }
-
-    const chunks = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) {
-        chunks.push(e.data);
-      }
-    };
-
-    recorder.onerror = () => {
-      stopMusicPreview();
-      exportCanvas.remove();
-      state.isExporting = false;
-      exportModalTitle.textContent = "Export Error";
-      exportStatusText.textContent = "Browser encoder hit a hardware limit. Try 2K (1440p) or 1080p resolution.";
-      cancelExportBtn.classList.add("hidden");
-      closeExportModalBtn.classList.remove("hidden");
-    };
-
-    recorder.onstop = () => {
-      stopMusicPreview();
-      exportCanvas.remove();
-      state.isExporting = false;
-
-      if (state.exportAborted) {
-        exportOverlay.classList.remove("active");
-        return;
-      }
-
-      if (chunks.length === 0) {
-        exportModalTitle.textContent = "No Video Data Captured";
-        exportStatusText.textContent = "Please try again using Chrome, Edge, or Safari.";
-        cancelExportBtn.classList.add("hidden");
-        closeExportModalBtn.classList.remove("hidden");
-        return;
-      }
-
-      const finalMime = recorder.mimeType || mimeType || "video/webm";
-      const isMp4 = finalMime.toLowerCase().includes("mp4");
-      const ext = isMp4 ? "mp4" : "webm";
-      const blob = new Blob(chunks, { type: finalMime });
-      const blobUrl = URL.createObjectURL(blob);
-      state.lastExportBlobUrl = blobUrl;
-
-      const stamp = new Date().toISOString().slice(0, 10);
-      const tagSlug = state.resolution >= 2160 ? "4K" : state.resolution >= 1440 ? "2K" : `${state.resolution}p`;
-      const filename = `before-after-${tagSlug}-${width}x${height}-${stamp}.${ext}`;
-      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
-
-      directDownloadLink.href = blobUrl;
-      directDownloadLink.download = filename;
-      directDownloadLink.textContent = `Download ${tagSlug} Video (${sizeMb} MB)`;
-      directDownloadLink.classList.remove("hidden");
-
-      exportProgressWrap.classList.add("hidden");
-      exportPercentText.classList.add("hidden");
-      cancelExportBtn.classList.add("hidden");
-      closeExportModalBtn.classList.remove("hidden");
-
-      exportModalTitle.textContent = `${resTag} Video Ready!`;
-      exportStatusText.textContent = `${filename} • ${width}×${height} @ ${mbps} Mbps (${ext.toUpperCase()}).`;
-
-      try {
-        const tempLink = document.createElement("a");
-        tempLink.style.display = "none";
-        tempLink.href = blobUrl;
-        tempLink.download = filename;
-        document.body.appendChild(tempLink);
-        tempLink.click();
-        tempLink.remove();
-      } catch (_) {}
-    };
-
-    const labelExt = (mimeType || "").includes("mp4") ? "MP4" : "WebM";
-    exportStatusText.textContent = `Rendering ${width}×${height} (${resTag}) @ ${mbps} Mbps (${labelExt})...`;
-    recorder.start(250);
-
-    const startWall = performance.now();
-    let chimeTriggeredScene = -1;
-    let lastRenderedFrameIndex = -1;
-
-    function renderExportLoop(now) {
-      if (state.exportAborted) {
-        if (recorder.state !== "inactive") {
-          try { recorder.stop(); } catch (_) {}
-        }
-        return;
-      }
-
-      const elapsedSec = (now - startWall) / 1000;
-      const pct = Math.min(100, Math.round((elapsedSec / totalDuration) * 100));
-      exportProgressFill.style.width = pct + "%";
-      exportPercentText.textContent = pct + "%";
-
-      const scIdx = Math.floor(elapsedSec / state.sceneDuration);
-      const localNorm = (elapsedSec - scIdx * state.sceneDuration) / state.sceneDuration;
-      if (localNorm >= 0.35 && chimeTriggeredScene !== scIdx && scIdx < state.scenes.length) {
-        chimeTriggeredScene = scIdx;
-        triggerRevealChime(activeAudioCtx, activeMasterGain);
-      }
-
-      if (elapsedSec >= totalDuration) {
-        renderFrameToContext(exportCtx, width, height, totalDuration);
-        if (videoTrack && typeof videoTrack.requestFrame === "function") {
-          videoTrack.requestFrame();
-        }
-        setTimeout(() => {
-          if (recorder.state === "recording") {
-            try { recorder.requestData(); } catch (_) {}
-            recorder.stop();
-          }
-        }, 180);
-        return;
-      }
-
-      const frameIndex = Math.floor(elapsedSec * fps);
-      if (frameIndex !== lastRenderedFrameIndex) {
-        lastRenderedFrameIndex = frameIndex;
-        renderFrameToContext(exportCtx, width, height, elapsedSec);
-        if (videoTrack && typeof videoTrack.requestFrame === "function") {
-          videoTrack.requestFrame();
-        }
-      }
-
-      requestAnimationFrame(renderExportLoop);
-    }
-
-    requestAnimationFrame(renderExportLoop);
+      const tempLink = document.createElement("a");
+      tempLink.style.display = "none";
+      tempLink.href = blobUrl;
+      tempLink.download = filename;
+      document.body.appendChild(tempLink);
+      tempLink.click();
+      tempLink.remove();
+    } catch (_) {}
   });
 
   /* =========================================================================
